@@ -15,3 +15,17 @@ python3 -m app call machine-history --body '{"machine":"MACHINE-17"}'
 python3 -m app call inspect-guide --role operator --body '{"guide":"GUIDE-01"}'
 python3 -m app call stock-report --body '{"station":"BANK-BENCH","sku":"N-FLAT-2"}'
 ```
+
+## 同站多机整组配包
+
+一个站点同时处理多台捐机时，逐台先取榜首会让通用压脚被前排机器占光。`plan-batch` 把同站的多份推荐放在同一份当前库存上整体求解：先让尽量多的机器配齐，配齐数量相同再按各机推荐名次取位次靠前的套件，名次仍并列时按机器编号确定。规划只写 `reservation_batches` 与 `batch_plan_rows` 两张凭证，不扣减任何料盒。
+
+每台机器在规划结果里是三种状态之一：`fitted`（含指定套件与所需 SKU）、`unfit`（每个候选套件各自的缺货 SKU 与缺口）或 `skipped`（推荐随指南更新或重新测量而过期，或机器已不在 `ready`）。已签试装凭证把机器固定在签字的那套针与压脚上；测量与针、压脚都没变时沿用原签字，料盒被隔离或库存被占导致套件缺货就如实给出缺口，而不是替它改选。重新测量后用新测量版重发推荐再重新规划。
+
+`reserve-batch` 把规划中全部 `fitted` 机器在一个写事务里转成各自的维修预留，复用单机 `reserve-kit` 的取盒顺序与库存复核。任何一台缺见证、缺货或已被占用，整组回滚，不留半份预留；写锁让并发提交的两组不可能冻结同一批料盒。领件超时后用同一请求体重试，已预留的批次直接回放原凭证，不新增预留、不重复占料。`batch-note` 汇总每台机器实取的盒号与数量、交接凭证，以及未配齐机器的具体原因。
+
+```sh
+python3 -m app call plan-batch --body '{"batch":"BATCH-01","station":"BANK-BENCH","machines":[{"machine":"MACHINE-17","recommendation":"LOOK-01"},{"machine":"MACHINE-18","recommendation":"LOOK-02"}]}'
+python3 -m app call reserve-batch --request-key handoff-01 --body '{"batch":"BATCH-01","reservations":[{"machine":"MACHINE-17","reservation":"RES-17"},{"machine":"MACHINE-18","reservation":"RES-18"}]}'
+python3 -m app call batch-note --body '{"batch":"BATCH-01"}'
+```
